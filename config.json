@@ -1,0 +1,62 @@
+{
+  "device": "std10",
+  "usb_drive_name": "MIDICAPTAIN",
+  "dev_mode": true,
+  "display": {
+    "button_text_size": "medium",
+    "status_text_size": "medium",
+    "expression_text_size": "medium"
+  },
+  "active_page": 0,
+  "pages": [
+    {
+      "buttons": [
+        { "label": "VERB", "cc": 1,  "color": "white",  "mode": "momentary" },
+        { "label": "TREM", "cc": 2,  "color": "yellow", "mode": "momentary" },
+        { "label": "ECHO", "cc": 3,  "color": "cyan",   "mode": "momentary" },
+        { "label": "BST",  "cc": 4,  "color": "red",    "mode": "momentary" },
+        { "label": "SEL",  "cc": 5,  "color": "orange", "mode": "momentary" },
+        { "label": "MUFF", "cc": 20, "color": "green",  "mode": "momentary" },
+        { "label": "BMUF", "cc": 21, "color": "orange", "mode": "momentary" },
+        { "label": "GTR",  "cc": 22, "color": "purple", "mode": "momentary" },
+        { "label": "BASS", "cc": 23, "color": "blue",   "mode": "momentary" },
+        { "label": "NUT",  "cc": 24, "color": "white",  "mode": "momentary" }
+      ],
+      "encoder": {
+        "enabled": true,
+        "cc": 43,
+        "label": "ENC",
+        "min": 0,
+        "max": 127,
+        "initial": 64,
+        "steps": null,
+        "push": {
+          "enabled": true,
+          "cc": 40,
+          "label": "PUSH",
+          "mode": "momentary"
+        }
+      },
+      "expression": {
+        "exp1": {
+          "enabled": true,
+          "cc": 25,
+          "label": "EXP1",
+          "min": 0,
+          "max": 127,
+          "polarity": "normal",
+          "threshold": 2
+        },
+        "exp2": {
+          "enabled": true,
+          "cc": 26,
+          "label": "EXP2",
+          "min": 0,
+          "max": 127,
+          "polarity": "normal",
+          "threshold": 2
+        }
+      }
+    }
+  ]
+}

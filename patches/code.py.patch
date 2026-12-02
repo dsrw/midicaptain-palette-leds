@@ -1,0 +1,72 @@
+--- pristine/code.py	2026-11-07 03:11:01
++++ mcmax-dist/firmware-pkg/code.py	2026-12-01 23:25:32
+@@ -67,4 +67,22 @@
+ from core.encoder import EncoderState
+ from core.midi_rx import find_cc_rx_action, find_note_rx_target
++
++# --- Palette LED mode (host-owned color table) -----------------------------
++# When palette.py sets PALETTE_MODE=True, every plain CC button's LED is driven
++# ONLY by inbound MIDI: an incoming CC value indexes PALETTE and sets that
++# switch's colour. Presses send MIDI but never repaint — fully non-optimistic.
++try:
++    from palette import PALETTE, PALETTE_MODE
++    try:
++        from palette import PALETTE_BRIGHTNESS
++    except ImportError:
++        PALETTE_BRIGHTNESS = None
++    if not PALETTE:
++        PALETTE_MODE = False
++except Exception as _pe:  # palette.py missing or broken -> behave like stock MAX
++    print("(palette.py not loaded: %s)" % _pe)
++    PALETTE, PALETTE_MODE, PALETTE_BRIGHTNESS = [(0, 0, 0)], False, None
++_PALETTE0 = PALETTE[0] if PALETTE else (0, 0, 0)
++palette_led = {}  # switch_idx (1-based) -> current (r,g,b) set by inbound MIDI
+ from core.cc_step import (
+     is_cc_step_button, cc_step_key, cc_step_initial, cc_step_clamp, cc_step_next,
+@@ -439,4 +457,6 @@
+ # NeoPixels
+ pixels = neopixel.NeoPixel(LED_PIN, LED_COUNT, brightness=0.3, auto_write=False)
++if PALETTE_MODE and PALETTE_BRIGHTNESS is not None:
++    pixels.brightness = PALETTE_BRIGHTNESS
+ 
+ # Display — TFT
+@@ -809,5 +829,9 @@
+     led_idx = switch_to_led(switch_idx)
+     if led_idx is not None:
+-        if on:
++        if PALETTE_MODE:
++            # Host-owned palette LED: colour comes only from inbound MIDI
++            # (palette_led), defaulting to PALETTE[0] until Loopy answers.
++            rgb = palette_led.get(switch_idx, _PALETTE0)
++        elif on:
+             rgb = color_rgb
+         elif off_color:
+@@ -1203,9 +1227,16 @@
+         elif action == "state":
+             btn_config = buttons[i]
+-            cc_on = btn_config.get("cc_on", 127)
+-            cc_off = btn_config.get("cc_off", 0)
+-            new_state = button_states[i].on_midi_receive(val, cc_on, cc_off)
+-            set_button_state(i + 1, new_state)
+-            update_status(f"RX CC{cc}={val}")
++            if PALETTE_MODE:
++                # Host-owned palette LED: the incoming value indexes the colour
++                # table and sets this switch's LED outright. No on/off state.
++                palette_led[i + 1] = PALETTE[val] if val < len(PALETTE) else (0, 0, 0)
++                set_button_state(i + 1, True)
++                update_status(f"RX CC{cc}={val}")
++            else:
++                cc_on = btn_config.get("cc_on", 127)
++                cc_off = btn_config.get("cc_off", 0)
++                new_state = button_states[i].on_midi_receive(val, cc_on, cc_off)
++                set_button_state(i + 1, new_state)
++                update_status(f"RX CC{cc}={val}")
+         elif action == "ignored":
+             # Select-claimed CC, value matched no cc_on: consumed without
+@@ -1546,5 +1577,5 @@
+                 # host fight — momentary would darken the LED on every release even
+                 # while the host reports the state still on.
+-                host_led = "cc_receive" in btn_config
++                host_led = PALETTE_MODE or ("cc_receive" in btn_config)
+                 if mode == "momentary":
+                     val = cc_on if pressed else cc_off

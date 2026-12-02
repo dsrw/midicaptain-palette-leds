@@ -1,0 +1,12 @@
+--- pristine/boot.py	2026-11-07 03:11:01
++++ mcmax-dist/firmware-pkg/boot.py	2026-12-01 22:58:10
+@@ -110,4 +110,9 @@
+             time.sleep(_GAP)
+         time.sleep(_MSG_GAP)
++except Exception as _e:
++    # compile() is unavailable on some CircuitPython builds (e.g. Pico 7.3.1),
++    # which raises NameError (not SyntaxError) above. The crash compile-check
++    # is best-effort — skip it rather than aborting the rest of boot.py.
++    print(f"(boot.py: skipped code.py compile-check: {_e})")
+ 
+ # Enable USB HID (keyboard + mouse) if any configured button uses type="hid".
