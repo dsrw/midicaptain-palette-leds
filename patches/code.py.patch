@@ -1,6 +1,7 @@
---- pristine/code.py	2026-11-07 03:11:01
-+++ mcmax-dist/firmware-pkg/code.py	2026-12-01 23:25:32
-@@ -67,4 +67,22 @@
+--- a/code.py
++++ b/code.py
+@@ -66,6 +66,24 @@
+ from core.display_model import build_screen, button_visual, keytimes_visual
  from core.encoder import EncoderState
  from core.midi_rx import find_cc_rx_action, find_note_rx_target
 +
@@ -23,14 +24,64 @@
 +palette_led = {}  # switch_idx (1-based) -> current (r,g,b) set by inbound MIDI
  from core.cc_step import (
      is_cc_step_button, cc_step_key, cc_step_initial, cc_step_clamp, cc_step_next,
-@@ -439,4 +457,6 @@
+     cc_slot_index, cc_slot_color, cc_slot_name, cc_slot_text,
+@@ -438,6 +456,8 @@
+ 
  # NeoPixels
  pixels = neopixel.NeoPixel(LED_PIN, LED_COUNT, brightness=0.3, auto_write=False)
 +if PALETTE_MODE and PALETTE_BRIGHTNESS is not None:
 +    pixels.brightness = PALETTE_BRIGHTNESS
  
  # Display — TFT
-@@ -809,5 +829,9 @@
+ if HAS_TFT:
+@@ -506,6 +526,45 @@
+     in_buf_size=64,
+ )
+ print("USB MIDI initialized")
++
++# -----------------------------------------------------------------------------
++# 2.4GHz radio (LC12S) bring-up  [palette-leds mod]
++# Stock MAX never enables the onboard radio; it just uses GP16/GP17 as DIN MIDI.
++# The LC12S needs its control pins driven (CS=GP4 low=enabled, SET=GP5 high=run)
++# and a one-time config to share the Mate's WIRELESS_ID. We configure at 9600 in
++# SET-low mode, then hand GP16/GP17 back to MAX's 31250 DIN UART below. CS/SET
++# are kept as module globals so the pins stay asserted for the whole run.
++try:
++    from wireless import RADIO_ENABLED, WIRELESS_ID, WIRELESS_DB
++except Exception:
++    RADIO_ENABLED = False
++_radio_cs = _radio_set = None
++if RADIO_ENABLED:
++    try:
++        from digitalio import DigitalInOut as _DIO, Direction as _DIR
++        _radio_cs = _DIO(board.GP4); _radio_cs.direction = _DIR.OUTPUT
++        _radio_set = _DIO(board.GP5); _radio_set.direction = _DIR.OUTPUT
++        _radio_cs.value = False      # CS low = module enabled
++        _radio_set.value = False     # SET low = config mode
++        time.sleep(0.08)
++        _rf = busio.UART(tx=board.GP16, rx=board.GP17, baudrate=9600, timeout=0.4)
++        _frame = [0xAA, 0x5A, 0x22, 0x44, 0x11, 0x33, 0x00, 0x06, 0x00,
++                  0x05, 0x00, 0x64, 0x00, 0x00, 0x00, 0x12, 0x00, 0x2f]
++        _frame[2] = WIRELESS_ID & 0xFF
++        _frame[7] = WIRELESS_DB & 0xFF
++        _frame[17] = sum(_frame[0:17]) % 256
++        _rf.write(bytes(_frame))
++        time.sleep(0.3)
++        _ack = _rf.read(32)
++        _rf.deinit()
++        _radio_set.value = True      # SET high = transparent / run mode
++        time.sleep(0.1)
++        if _ack and len(_ack) >= 3 and _ack[0] == 0xAA:
++            print("Radio (LC12S) configured: ID=%d dB=%d" % (WIRELESS_ID, WIRELESS_DB))
++        else:
++            print("Radio (LC12S) config: NO ACK (ID=%d) - check wiring/power" % WIRELESS_ID)
++    except Exception as _re:
++        print("Radio (LC12S) init failed: %s" % _re)
+ 
+ # 5-pin DIN MIDI via UART (GP16=TX, GP17=RX, 31250 baud)
+ try:
+@@ -808,7 +867,11 @@
+     # Update LED
      led_idx = switch_to_led(switch_idx)
      if led_idx is not None:
 -        if on:
@@ -41,7 +92,9 @@
 +        elif on:
              rgb = color_rgb
          elif off_color:
-@@ -1203,9 +1227,16 @@
+             rgb = get_color(off_color)
+@@ -1202,11 +1265,18 @@
+             update_status(f"RX CC{cc}={val}")
          elif action == "state":
              btn_config = buttons[i]
 -            cc_on = btn_config.get("cc_on", 127)
@@ -63,10 +116,13 @@
 +                update_status(f"RX CC{cc}={val}")
          elif action == "ignored":
              # Select-claimed CC, value matched no cc_on: consumed without
-@@ -1546,5 +1577,5 @@
+             # state change (pre-#155 shielding restored, #163).
+@@ -1545,7 +1615,7 @@
+                 # only the incoming state CC repaints. Without this the foot and the
                  # host fight — momentary would darken the LED on every release even
                  # while the host reports the state still on.
 -                host_led = "cc_receive" in btn_config
 +                host_led = PALETTE_MODE or ("cc_receive" in btn_config)
                  if mode == "momentary":
                      val = cc_on if pressed else cc_off
+                     if not host_led:

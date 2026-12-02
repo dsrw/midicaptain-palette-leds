@@ -30,7 +30,7 @@ FW_URL = (
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
 PATCHES = [("code.py", "patches/code.py.patch"), ("boot.py", "patches/boot.py.patch")]
-OURS = ["palette.py", "config.json"]
+OURS = ["palette.py", "config.json", "wireless.py"]
 
 
 def main():

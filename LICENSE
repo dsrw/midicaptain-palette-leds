@@ -23,7 +23,8 @@ SOFTWARE.
 ---
 
 This license covers only the files original to this repository (palette.py,
-config.json, build.py, flash.py, patches/, README.md). It does NOT cover:
+wireless.py, config.json, build.py, flash.py, mate/, tools/, patches/,
+README.md). It does NOT cover:
 
   - MIDI Captain MAX, which build.py downloads from its official release and
     which remains (c) Maximilian Cascone under its own license

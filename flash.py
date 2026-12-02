@@ -174,7 +174,31 @@ def deploy(drive=None, first=False):
     print("\nDone. If macOS USB locks up after a reset, just unplug/replug the Captain once.")
 
 
+def mate_install():
+    """Install the spread-retransmit bridge onto a PaintAudio MIDI Mate.
+
+    The Mate keeps its own vendor boot.py / Setup.txt / lib (which configure the
+    LC12S radio from Setup.txt's WIRELESS_ID) — we only replace code.py, so no
+    vendor firmware is redistributed. The Mate auto-reboots when the file changes.
+    Make sure the Mate's /Setup.txt WIRELESS_ID matches the pedal's wireless.py.
+    """
+    src = os.path.join(HERE, "mate", "code.py")
+    if not os.path.exists(src):
+        sys.exit("Missing mate/code.py — re-clone the repo.")
+    drive = find_mount(["MIDIMATE"])
+    if not drive:
+        sys.exit("No MIDIMATE drive mounted. Plug the MIDI Mate into USB.")
+    env = dict(os.environ, COPYFILE_DISABLE="1")
+    subprocess.run(["cp", "-X", src, os.path.join(drive, "code.py")], env=env)
+    subprocess.run("find %r -name '._*' -delete" % drive, shell=True)
+    subprocess.run(["sync"])
+    print("Installed bridge -> %s/code.py" % drive)
+    print("The Mate reboots itself on file change. Done.")
+
+
 def main():
+    if "--mate" in sys.argv:
+        mate_install(); return
     if not os.path.isdir(BUILD):
         sys.exit("No ./build yet. Run:  python build.py")
     if "--reflash-cp" in sys.argv:
