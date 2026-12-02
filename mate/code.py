@@ -57,8 +57,18 @@ in_sysex = False
 def schedule(msg):
     now = time.monotonic_ns()
     b = bytes(msg)
+    # key = channel+type and first data byte (CC number / note). A new value for
+    # the same CC SUPERSEDES the old one: drop its still-pending copies so a
+    # stale colour can never repaint after the new one (e.g. a fast re-sync).
+    key = (b[0], b[1]) if len(b) >= 2 else (b[0],)
+    i = 0
+    while i < len(sched):
+        if sched[i][2] == key:
+            sched.pop(i)
+        else:
+            i += 1
     for k in range(COPIES):
-        sched.append([now + k * GAP_NS, b])
+        sched.append([now + k * GAP_NS, b, key])
 
 
 while True:

@@ -1,50 +1,65 @@
 # =============================================================================
-# MIDI Captain MAX - Host-driven LED color palette  (Clovis Comet)
+# MIDI Captain MAX - Host-driven LED colour palette  (Clovis Comet, page 0)
 # =============================================================================
-# When PALETTE_MODE is True, every footswitch LED is driven ONLY by inbound
-# MIDI. The firmware ignores local presses for the LED: a press still SENDS its
-# CC (127 on press, 0 on release), but the LED colour changes only when Loopy
-# sends a CC *back* on the same CC number / channel. The incoming value (0-127)
-# is used as an index into PALETTE below.
+# Every footswitch LED is driven ONLY by inbound MIDI. A press SENDS its CC but
+# never changes the LED; the LED changes only when the host (Loopy) sends a CC
+# back on the SAME CC/channel, with the value (0-127) used as an index into
+# PALETTE below. If Loopy never answers, the LED stays dark.
 #
-#   switch press        ->  pedal sends  CCn = 127 / 0   (Loopy decides what to do)
-#   Loopy sends back     ->  CCn = <index>  ->  LED = PALETTE[index]
+#   switch press     ->  pedal sends  CCn = 127 / 0
+#   Loopy sends back ->  CCn = <index>  ->  LED = PALETTE[index]
 #
-# If Loopy never answers, the LED never lights -> a broken feedback path is
-# immediately visible (that's the point: "broken beats fake-working").
+# INDEX SCHEME (easy to remember):
+#   0            = OFF
+#   1 / 2        = selector ORANGE / BLUE   (selector "clear" = OFF = 0)
+#   10 + n       = pedal n BRIGHT  (effect ON)      n = 1..9
+#   20 + n       = pedal n DIM     (effect available/off)
 #
-# Edit freely. Up to 128 entries (indices 0-127). Each entry is an (R, G, B)
-# tuple, 0-255 per channel; brightness is baked into the values. The global
-# cap below scales them all (keep it modest: 30 LEDs at full white would pull
-# far more than USB can supply and brown the board out).
+#   pedal n :  1 Reverb(CC1)  2 Trem(CC2)   3 Echo(CC3)    4 BassBst(CC4)
+#              5 GtrMuff(CC20) 6 BasMuff(CC21) 7 Guitar(CC22) 8 Bass(CC23)
+#              9 Coconut(CC24)
+#   (SEL/CC5 is the 3-position selector: clear=0, orange=1, blue=2)
 # -----------------------------------------------------------------------------
 
 PALETTE_MODE = True
 
-# Global brightness cap applied to every palette colour (0.0-1.0).
-# 0.3 matches the MAX default and is safe on USB power. Raise cautiously.
-PALETTE_BRIGHTNESS = 0.35
+# Global brightness cap applied to every colour below (0.0-1.0). Bright/dim
+# contrast is baked into the values; this just scales the whole board.
+PALETTE_BRIGHTNESS = 0.5
+
+_OFF = (0, 0, 0)
 
 PALETTE = [
-    (0,   0,   0),     #  0  OFF / black
-    (255, 255, 255),   #  1  white
-    (70,  70,  70),    #  2  white (dim)
-    (255, 0,   0),     #  3  red
-    (70,  0,   0),     #  4  red (dim)
-    (255, 45,  0),     #  5  orange  (blood orange)
-    (70,  12,  0),     #  6  orange (dim)
-    (255, 120, 0),     #  7  amber
-    (255, 210, 0),     #  8  yellow
-    (70,  55,  0),     #  9  yellow (dim)
-    (0,   255, 0),     # 10  green
-    (0,   70,  0),     # 11  green (dim)
-    (0,   255, 120),   # 12  teal / mint
-    (0,   200, 255),   # 13  cyan
-    (0,   45,  70),    # 14  cyan (dim)
-    (0,   40,  255),   # 15  blue
-    (0,   8,   70),    # 16  blue (dim)
-    (90,  0,   255),   # 17  violet
-    (160, 0,   255),   # 18  purple
-    (255, 0,   150),   # 19  magenta
-    (255, 80,  160),   # 20  pink
+    _OFF,              #  0  OFF
+    (255, 90,  0),     #  1  selector ORANGE
+    (0,   70,  255),   #  2  selector BLUE
+    _OFF,              #  3  (unused)
+    _OFF,              #  4  (unused)
+    _OFF,              #  5  (unused)
+    _OFF,              #  6  (unused)
+    _OFF,              #  7  (unused)
+    _OFF,              #  8  (unused)
+    _OFF,              #  9  (unused)
+    _OFF,              # 10  (unused)
+    # ---- 11..19 : the 9 pedal colours, BRIGHT (effect ON) ----
+    (255, 255, 255),   # 11  Reverb  white
+    (255, 210, 0),     # 12  Trem    yellow
+    (0,   200, 255),   # 13  Echo    cyan
+    (255, 0,   0),     # 14  BassBst red
+    (0,   255, 0),     # 15  GtrMuff green
+    (255, 90,  0),     # 16  BasMuff orange
+    (255, 0,   255),   # 17  Guitar  magenta
+    (0,   70,  255),   # 18  Bass    blue
+    (255, 255, 255),   # 19  Coconut white
+    _OFF,              # 20  (unused)
+    # ---- 21..29 : the same 9 colours, DIM (effect available / off) ----
+    (36,  36,  36),    # 21  Reverb  white   (dim)
+    (36,  30,  0),     # 22  Trem    yellow  (dim)
+    (0,   28,  36),    # 23  Echo    cyan    (dim)
+    (40,  0,   0),     # 24  BassBst red     (dim)
+    (0,   40,  0),     # 25  GtrMuff green   (dim)
+    (40,  14,  0),     # 26  BasMuff orange  (dim)
+    (36,  0,   36),    # 27  Guitar  magenta (dim)
+    (0,   10,  40),    # 28  Bass    blue    (dim)
+    (36,  36,  36),    # 29  Coconut white   (dim)
 ]
