@@ -1,6 +1,7 @@
---- pristine/boot.py	2026-11-07 03:11:01
-+++ mcmax-dist/firmware-pkg/boot.py	2026-12-01 22:58:10
-@@ -110,4 +110,9 @@
+--- a/boot.py
++++ b/boot.py
+@@ -109,6 +109,11 @@
+             _pixels[0] = _OFF
              time.sleep(_GAP)
          time.sleep(_MSG_GAP)
 +except Exception as _e:
@@ -10,3 +11,24 @@
 +    print(f"(boot.py: skipped code.py compile-check: {_e})")
  
  # Enable USB HID (keyboard + mouse) if any configured button uses type="hid".
+ # Must be called before USB is fully initialized; boot.py is the only place
+@@ -120,6 +125,19 @@
+         print("🎹 USB HID enabled (keyboard + mouse)")
+     except Exception as e:
+         print(f"⚠️  USB HID enable failed: {e}")
++else:
++    # No hid-type buttons: turn OFF CircuitPython's default HID (keyboard + mouse +
++    # consumer). Left on, the pedal enumerates as a phantom USB keyboard (macOS pops
++    # the "Identify this keyboard" assistant), and those extra HID interfaces/
++    # endpoints — stacked with the USB mass-storage drive at boot — can wedge the
++    # host's USB enumeration and hard-lock it when booting with the drive enabled
++    # (switch 1 held). Dropping HID frees endpoints and removes the phantom keyboard.
++    try:
++        import usb_hid
++        usb_hid.disable()
++        print("USB HID disabled (no hid buttons)")
++    except Exception as e:
++        print(f"⚠️  USB HID disable failed: {e}")
+ 
+ # Check if user is holding a switch during boot.
+ # DUO2/ONE1 use GP11 (KEY0) because GP1 is a DIP switch on those devices.

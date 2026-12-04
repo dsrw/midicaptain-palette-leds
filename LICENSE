@@ -22,7 +22,7 @@ SOFTWARE.
 
 ---
 
-This license covers only the files original to this repository (palette.py,
+This license covers only the files original to this repository (palette.json,
 wireless.py, config.json, build.py, flash.py, mate/, tools/, patches/,
 README.md). It does NOT cover:
 

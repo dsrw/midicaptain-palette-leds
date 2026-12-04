@@ -25,7 +25,7 @@ bring-up MAX doesn't do, and a matching Mate bridge.
 
 | File | What it is |
 |------|------------|
-| `palette.py` | **The colour table** — up to 128 `(r,g,b)` entries. Edit to taste. |
+| `palette.json` | **The colour table** (JSON) — `colors` (index → `[r,g,b]`), `brightness`, and `overrides` (per-CC value → index remaps). Edit to taste. |
 | `wireless.py` | **Radio config** — turns the pedal's onboard LC12S radio on and sets its network ID (must match the Mate). |
 | `config.json` | Example pedal config: 10 momentary CC switches, `midi_thru_din_to_din:false`. |
 | `patches/` | The changes we make to MAX's `code.py` / `boot.py` (palette + radio bring-up). |
@@ -111,9 +111,12 @@ rig its own. `WIRELESS_DB` (TX power index) should match too.
 
 ## Configuring
 
-- **Colours:** edit `palette.py`. Each entry is `(R, G, B)` 0–255; brightness is
-  baked in. `PALETTE_BRIGHTNESS` (0.0–1.0) caps all of them — keep it modest; 30
-  LEDs near full white can brown out USB power.
+- **Colours:** edit `palette.json`. `colors` maps an index (string key) to
+  `[R, G, B]` 0–255; a received CC value is used as that index. `brightness`
+  (0.0–1.0) caps all of them — keep it modest; 30 LEDs near full white can brown
+  out USB power. `overrides` (`{"<cc>": {"<value>": <index>}}`) remaps specific
+  received values for a CC, so a switch can follow a binary feedback (e.g. a host
+  mute that only sends 0/127); any value not listed still means its own index.
 - **Switches / CCs:** edit `config.json`. Each switch is a momentary CC button;
   set its `cc` and `label` (~4 chars fit on screen). `dev_mode:true` keeps the USB
   drive mounted for editing — set it `false` for performance.
@@ -141,7 +144,7 @@ If macOS USB locks up after a reset, unplug/replug once.
 
 ## How the mod works
 
-Patches to MAX's `code.py` (see `patches/code.py.patch`): load `palette.py`; make
+Patches to MAX's `code.py` (see `patches/code.py.patch`): load `palette.json`; make
 `set_button_state` take the LED colour from inbound state only; index the palette
 on inbound CC and set the LED; treat every switch as "host-led" so presses send
 but never repaint; and, before the DIN UART opens, bring up the LC12S radio from
@@ -160,7 +163,7 @@ it to re-tune the spread (copies / spacing) or to validate at range.
 
 ## Licensing
 
-- **This repo's own files** (`palette.py`, `wireless.py`, `config.json`,
+- **This repo's own files** (`palette.json`, `wireless.py`, `config.json`,
   `build.py`, `flash.py`, `mate/`, `tools/`, `patches/`, this README) are MIT —
   see `LICENSE`.
 - **MIDI Captain MAX** is © Maximilian Cascone, used for personal/commercial

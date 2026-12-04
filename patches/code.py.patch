@@ -1,44 +1,132 @@
 --- a/code.py
 +++ b/code.py
-@@ -66,6 +66,24 @@
+@@ -66,6 +66,35 @@
  from core.display_model import build_screen, button_visual, keytimes_visual
  from core.encoder import EncoderState
  from core.midi_rx import find_cc_rx_action, find_note_rx_target
 +
 +# --- Palette LED mode (host-owned color table) -----------------------------
-+# When palette.py sets PALETTE_MODE=True, every plain CC button's LED is driven
-+# ONLY by inbound MIDI: an incoming CC value indexes PALETTE and sets that
-+# switch's colour. Presses send MIDI but never repaint — fully non-optimistic.
++# palette.json drives this: when "palette_mode" is true, every plain CC button's
++# LED is driven ONLY by inbound MIDI. An incoming CC value is normally used as an
++# index into "colors" (index -> [r,g,b]); presses send MIDI but never repaint.
++# "overrides" remaps specific received values per CC ({cc: {value: index}}) so a
++# switch can follow a binary feedback (e.g. a Loopy mute that only sends 0/127)
++# while every other value still means its own index. See palette.json's _readme.
 +try:
-+    from palette import PALETTE, PALETTE_MODE
-+    try:
-+        from palette import PALETTE_BRIGHTNESS
-+    except ImportError:
-+        PALETTE_BRIGHTNESS = None
-+    if not PALETTE:
++    import json as _json
++    with open("/palette.json") as _pf:
++        _pd = _json.load(_pf)
++    PALETTE_MODE = bool(_pd.get("palette_mode", False))
++    PALETTE_BRIGHTNESS = _pd.get("brightness", None)
++    _colors = _pd.get("colors", {})
++    # Flatten to a 0..127 list so an inbound value indexes directly; gaps = off.
++    PALETTE = [tuple(_colors.get(str(_i), (0, 0, 0))) for _i in range(128)]
++    # {cc(int): {received_value(int): palette_index(int)}}; JSON keys are strings.
++    PALETTE_OVERRIDES = {}
++    for _cc, _m in _pd.get("overrides", {}).items():
++        PALETTE_OVERRIDES[int(_cc)] = dict((int(_v), int(_ix)) for _v, _ix in _m.items())
++    if not any(_c != (0, 0, 0) for _c in PALETTE):
 +        PALETTE_MODE = False
-+except Exception as _pe:  # palette.py missing or broken -> behave like stock MAX
-+    print("(palette.py not loaded: %s)" % _pe)
-+    PALETTE, PALETTE_MODE, PALETTE_BRIGHTNESS = [(0, 0, 0)], False, None
++except Exception as _pe:  # palette.json missing or broken -> behave like stock MAX
++    print("(palette.json not loaded: %s)" % _pe)
++    PALETTE, PALETTE_MODE, PALETTE_BRIGHTNESS, PALETTE_OVERRIDES = [(0, 0, 0)], False, None, {}
 +_PALETTE0 = PALETTE[0] if PALETTE else (0, 0, 0)
 +palette_led = {}  # switch_idx (1-based) -> current (r,g,b) set by inbound MIDI
++_NO_OVR = {}      # shared empty override map (avoid per-message allocation)
  from core.cc_step import (
      is_cc_step_button, cc_step_key, cc_step_initial, cc_step_clamp, cc_step_next,
      cc_slot_index, cc_slot_color, cc_slot_name, cc_slot_text,
-@@ -438,6 +456,8 @@
+@@ -438,6 +467,13 @@
  
  # NeoPixels
  pixels = neopixel.NeoPixel(LED_PIN, LED_COUNT, brightness=0.3, auto_write=False)
 +if PALETTE_MODE and PALETTE_BRIGHTNESS is not None:
 +    pixels.brightness = PALETTE_BRIGHTNESS
++# Paint paths set this instead of calling pixels.show() directly; the main loop
++# does a single show() per pass. Coalescing a burst of LED writes (e.g. a 20-CC
++# Loopy sync) into one strip write keeps the MIDI drain short, so handle_switches
++# runs often enough that fast taps during the burst aren't missed.
++_leds_dirty = False
  
  # Display — TFT
  if HAS_TFT:
-@@ -506,6 +526,45 @@
-     in_buf_size=64,
+@@ -453,6 +489,58 @@
+     )
+ 
+ # =============================================================================
++# Encoder-controlled brightness (opt-in via encoder "mode": "brightness")
++# =============================================================================
++# One global brightness level 0-127 drives the NeoPixel strip (and the TFT, if a
++# controllable backlight exists). Persisted in NVM byte 2 (byte 0 is the boot
++# flag), restored on boot. palette.json's brightness is the default until a value
++# is saved. Writes are throttled (see the main loop) so spinning the knob doesn't
++# hammer the flash.
++import microcontroller
++BRIGHT_NVM_BYTE = 2
++BRIGHT_STEP = 4                 # brightness units per encoder detent
++GAMMA_BRIGHT = 2.8              # perceptual ramp: brightness = (v/127)**GAMMA.
++                                # ~0.15 output at 50% knob, ~0.50 at 80% -> the
++                                # dim range spreads across the lower half. Tunable.
++SCREEN_BLANK_BELOW = 40         # blank the TFT below this % of knob travel
++_bd = PALETTE_BRIGHTNESS if (PALETTE_MODE and PALETTE_BRIGHTNESS is not None) else 1.0
++_bright_val = round(_bd * 127)
++try:
++    _nv = microcontroller.nvm[BRIGHT_NVM_BYTE]
++    if 0 <= _nv <= 127:
++        _bright_val = _nv
++except Exception:
++    pass
++_bright_dirty = False
++_bright_save_t = 0.0
++_screen_blanked = False
++
++
++def _apply_brightness(v):
++    """Scale LEDs to v/127, and blank the TFT to black at 0 (the backlight can't
++    be switched off — no controllable pin — so we swap in an empty/black group)."""
++    global _leds_dirty, _screen_blanked
++    pixels.brightness = (v / 127.0) ** GAMMA_BRIGHT
++    _leds_dirty = True
++    if HAS_TFT:
++        try:
++            display.brightness = (v / 127.0) ** GAMMA_BRIGHT   # no-op without a backlight pin
++        except Exception:
++            pass
++        want_blank = (v * 100 < SCREEN_BLANK_BELOW * 127)
++        if want_blank != _screen_blanked:
++            try:
++                display.show(_black_group if want_blank else main_group)
++                _screen_blanked = want_blank
++            except Exception:
++                pass   # groups not built yet (early boot); re-applied post-build
++
++
++# LED brightness applies immediately; the TFT blank is (re)applied once the screen
++# is built (see the display-build block) so a persisted 0 also blanks on boot.
++pixels.brightness = (_bright_val / 127.0) ** GAMMA_BRIGHT
++
++# =============================================================================
+ # Switch Class - imported from core.button
+ # =============================================================================
+ # Switch class imported at top from core.button
+@@ -490,9 +578,12 @@
+     exp1_min = exp1_max = exp1_last = 0
+     exp2_min = exp2_max = exp2_last = 0
+ 
+-# Battery voltage low-pass filter
++# Battery voltage low-pass filter + readout throttle.
++# Pack volts = 2 * pin volts: BATTERY_PIN (GP26/A0) reads the midpoint of a 2:1
++# divider (Feather-RP2040-style). 2-cell NiMH pack (~2.8V full at rest).
+ vbat_filtered = 0.0
+ vbat_alpha = 0.01
++_vbat_next = 0.0
+ 
+ # =============================================================================
+ # MIDI Setup
+@@ -507,6 +598,45 @@
  )
  print("USB MIDI initialized")
-+
+ 
 +# -----------------------------------------------------------------------------
 +# 2.4GHz radio (LC12S) bring-up  [palette-leds mod]
 +# Stock MAX never enables the onboard radio; it just uses GP16/GP17 as DIN MIDI.
@@ -77,10 +165,79 @@
 +            print("Radio (LC12S) config: NO ACK (ID=%d) - check wiring/power" % WIRELESS_ID)
 +    except Exception as _re:
 +        print("Radio (LC12S) init failed: %s" % _re)
- 
++
  # 5-pin DIN MIDI via UART (GP16=TX, GP17=RX, 31250 baud)
  try:
-@@ -808,7 +867,11 @@
+     # 512 B holds ~160 ms of continuous DIN traffic; DIN has no flow control,
+@@ -569,6 +699,7 @@
+ ENC_ENABLED = False
+ ENC_CHANNEL = 0
+ ENC_STEPS = None
++ENC_MODE = "cc"   # "cc" = send MIDI (default); "brightness" = local LED/screen brightness
+ 
+ exp_config = {}
+ exp1_config = {"enabled": True, "cc": 12, "label": "EXP1", "min": 0, "max": 127, "polarity": "normal", "threshold": 2}
+@@ -617,15 +748,25 @@
+ status_label = None
+ exp1_label = None
+ exp2_label = None
++
++# Defragment/reclaim before the display build's bitmap + label allocations, which
++# are the largest contiguous asks at boot (RAM is tight on this firmware).
++import gc
++gc.collect()
+ 
+ if HAS_TFT:
++    import vectorio
+     main_group = displayio.Group()
+ 
+-    # Background
+-    bg_bitmap = displayio.Bitmap(240, 240, 1)
++    # Background. A full-screen 240x240 displayio.Bitmap is 7680 contiguous bytes;
++    # on this RAM-tight firmware the heap is fragmented by boot time (lots of total
++    # free, but no 7.7KB contiguous block) so that Bitmap OOMed at boot. vectorio
++    # draws the fill rectangle with no per-pixel buffer, so there's no big block to
++    # find. Same black background, drawn behind the buttons.
+     bg_palette = displayio.Palette(1)
+     bg_palette[0] = 0x000000
+-    bg_sprite = displayio.TileGrid(bg_bitmap, pixel_shader=bg_palette, x=0, y=0)
++    bg_sprite = vectorio.Rectangle(pixel_shader=bg_palette,
++                                   width=DISPLAY_WIDTH, height=DISPLAY_HEIGHT, x=0, y=0)
+     main_group.append(bg_sprite)
+ 
+     # Geometry, boot colors, and label text all come from the shared pure
+@@ -697,6 +838,11 @@
+         main_group.append(exp2_label)
+ 
+     display.show(main_group)
++    # Empty group shown to blank the screen to black at brightness 0 (the backlight
++    # has no controllable pin). Re-apply brightness now that both groups exist so a
++    # persisted 0 blanks on boot, not just after the knob is first turned.
++    _black_group = displayio.Group()
++    _apply_brightness(_bright_val)
+ 
+ # Segmented LCD display
+ if HAS_SEG_DISPLAY:
+@@ -777,11 +923,16 @@
+ # =============================================================================
+ 
+ 
+-def set_button_state(switch_idx, on):
++def set_button_state(switch_idx, on, force_display=False):
+     """Update LED and display for a button (1-indexed).
+-    
++
+     Now uses ButtonState objects and supports keytime colors.
++
++    force_display: draw the TFT box/label even in PALETTE_MODE. Used by the
++    boot/page-switch path (init_leds) so the switch-label bars are rendered once
++    and then left alone — inbound feedback paints the LED only (see below).
+     """
++    global _leds_dirty
+     idx = switch_idx - 1
+     if idx < 0 or idx >= BUTTON_COUNT:
+         return
+@@ -808,7 +959,11 @@
      # Update LED
      led_idx = switch_to_led(switch_idx)
      if led_idx is not None:
@@ -93,7 +250,95 @@
              rgb = color_rgb
          elif off_color:
              rgb = get_color(off_color)
-@@ -1202,11 +1265,18 @@
+@@ -818,12 +973,19 @@
+         for j in range(3):
+             if base + j < LED_COUNT:
+                 pixels[base + j] = rgb
+-        pixels.show()
++        _leds_dirty = True
+ 
+     # Update display. Pass a config whose color is already resolved to the
+     # current keytime state; button_visual() then applies the on/off rule
+     # (always-legible dim when off) — the same rule the boot screen used.
+-    if HAS_TFT and idx < len(button_labels):
++    #
++    # In PALETTE_MODE the LED is the host-owned feedback, so repainting the TFT
++    # box on every inbound CC is redundant — and costly: a feedback burst would
++    # dirty most of the screen, and the TFT's SPI refresh (which the switch scan
++    # can't interrupt) was both the 200-500ms paint lag and the blind window that
++    # dropped fast taps during a flood. So the box is drawn ONCE at boot/page-switch
++    # (force_display from init_leds) and then left; inbound feedback skips it.
++    if HAS_TFT and idx < len(button_labels) and (force_display or not PALETTE_MODE):
+         resolved = dict(btn_config)
+         resolved["color"] = color_name
+         visual = button_visual(resolved, on)
+@@ -836,9 +998,16 @@
+ 
+ 
+ def init_leds():
+-    """Initialize all LEDs to off/dim state."""
++    """Initialize LEDs and draw the switch-label bars (boot + page switch).
++
++    force_display=True so the TFT boxes/labels render here even in PALETTE_MODE,
++    where feedback otherwise never touches the screen. In PALETTE_MODE we render
++    the bars in the "on" look so the labels are clearly lit as a static legend —
++    the LED itself stays host-driven (palette_led, off until feedback), so on=True
++    doesn't light any LED here. Non-palette keeps the off/dim init.
++    """
+     for i in range(1, BUTTON_COUNT + 1):
+-        set_button_state(i, False)
++        set_button_state(i, PALETTE_MODE, force_display=True)
+ 
+ 
+ def clamp_pc_value(value):
+@@ -890,7 +1059,7 @@
+     """
+     global active_page, buttons
+     global CC_ENCODER, ENC_MIN, ENC_MAX, ENC_INITIAL
+-    global ENC_ENABLED, ENC_CHANNEL, ENC_STEPS
++    global ENC_ENABLED, ENC_CHANNEL, ENC_STEPS, ENC_MODE
+     global enc_config, enc_push_config
+     global exp_config, exp1_config, exp2_config, CC_EXP1, CC_EXP2, EXP1_CHANNEL, EXP2_CHANNEL
+     global button_states, keytimes_states, encoder_state
+@@ -922,6 +1091,7 @@
+     ENC_ENABLED = enc_config.get("enabled", True) and HAS_ENCODER
+     ENC_CHANNEL = enc_config.get("channel", _page_channel)
+     ENC_STEPS = enc_config.get("steps", None)
++    ENC_MODE = enc_config.get("mode", "cc")
+ 
+     exp_config = active_page.get("expression", {})
+     exp1_config = exp_config.get("exp1", {"enabled": True, "cc": 12, "label": "EXP1", "min": 0, "max": 127, "polarity": "normal", "threshold": 2})
+@@ -1130,6 +1300,29 @@
+     _expire_flash_timers(hid_flash_timers, now)
+ 
+ 
++def update_battery_display():
++    """Show pack voltage in the center status line (every ~2s; self-throttling).
++
++    MAX wires up the battery ADC (GP26) but never reads it. Here we sample it,
++    convert through the 2:1 divider (pack = 2 * pin volts), lightly smooth, and
++    write the status label. Slow cadence keeps the TFT refresh off the hot path.
++    A press's "TX CC..." status still flashes over this and the voltage returns.
++    """
++    global _vbat_next, vbat_filtered
++    if battery is None or status_label is None:
++        return
++    now = time.monotonic()
++    if now < _vbat_next:
++        return
++    _vbat_next = now + 2.0
++    acc = 0
++    for _ in range(4):
++        acc += battery.value
++    pack = (acc / 4.0) / 65535.0 * battery.reference_voltage * 2.0
++    vbat_filtered = pack if vbat_filtered == 0.0 else vbat_filtered + 0.5 * (pack - vbat_filtered)
++    status_label.text = "%.2fV" % vbat_filtered
++
++
+ # =============================================================================
+ # Polling Functions
+ # =============================================================================
+@@ -1202,11 +1395,24 @@
              update_status(f"RX CC{cc}={val}")
          elif action == "state":
              btn_config = buttons[i]
@@ -105,9 +350,15 @@
 +            if PALETTE_MODE:
 +                # Host-owned palette LED: the incoming value indexes the colour
 +                # table and sets this switch's LED outright. No on/off state.
-+                palette_led[i + 1] = PALETTE[val] if val < len(PALETTE) else (0, 0, 0)
++                # An override for this CC can remap the received value to another
++                # index (e.g. a mute's 0/127 -> this switch's bright/dim).
++                _ix = PALETTE_OVERRIDES.get(cc, _NO_OVR).get(val, val)
++                palette_led[i + 1] = PALETTE[_ix] if _ix < len(PALETTE) else (0, 0, 0)
 +                set_button_state(i + 1, True)
-+                update_status(f"RX CC{cc}={val}")
++                # No update_status() here: rewriting the TFT status line on every
++                # inbound feedback CC dirties the screen, and its SPI refresh (which
++                # the main loop can't interrupt) was the remaining paint lag during a
++                # feedback burst. The LED is the feedback; the status line is not.
 +            else:
 +                cc_on = btn_config.get("cc_on", 127)
 +                cc_off = btn_config.get("cc_off", 0)
@@ -117,7 +368,64 @@
          elif action == "ignored":
              # Select-claimed CC, value matched no cc_on: consumed without
              # state change (pre-#155 shielding restored, #163).
-@@ -1545,7 +1615,7 @@
+@@ -1251,7 +1457,7 @@
+                 break
+ 
+ 
+-MIDI_RX_BATCH = 32  # max messages drained per port per main-loop pass
++MIDI_RX_BATCH = 8  # max messages drained per port per main-loop pass
+ # Per-message RX prints cost several ms each over USB CDC, which caps how many
+ # messages per second the pedal can absorb. Flip on for debugging only.
+ MIDI_RX_LOG = False
+@@ -1269,19 +1475,29 @@
+     a flood from starving the switch scan.
+     """
+     global _rx_count, _rx_busy_ns
++    # handle_switches() is polled between inbound messages, not just once per main
++    # loop pass: a host that answers a press with a burst of feedback (Loopy
++    # repaints several effects on a SEL change, Visibox dumps every channel) would
++    # otherwise drain the whole burst before the switch scan ran, and a fast press
++    # landing inside that window was dropped entirely (never sent). Interleaving
++    # the scan keeps the blind window at one message, so taps survive any flood.
++    # The scan is cheap when nothing changed (GPIO reads only).
+     if not DEV_MODE:
+         for _ in range(MIDI_RX_BATCH):
+             if not _handle_midi_once():
+                 break
++            handle_switches()
+         return
+     # dev_mode: same drain, timed. monotonic_ns() returns a heap-allocated long
+-    # on CircuitPython, so performance mode skips it entirely.
++    # on CircuitPython, so performance mode skips it entirely. (The interleaved
++    # handle_switches() is counted in this timing; it's a debug-only path.)
+     t0 = time.monotonic_ns()
+     n = 0
+     for _ in range(MIDI_RX_BATCH):
+         if not _handle_midi_once():
+             break
+         n += 1
++        handle_switches()
+     if n:
+         _rx_count += n
+         _rx_busy_ns += time.monotonic_ns() - t0
+@@ -1432,6 +1648,7 @@
+     Label COLOR is the same resolved color recomputed at full brightness (dim
+     stripped), with a fallback to the button color so it is never black-on-black (#143).
+     """
++    global _leds_dirty
+     idx = btn_num - 1
+     if idx < 0 or idx >= BUTTON_COUNT:
+         return
+@@ -1457,7 +1674,7 @@
+         for j in range(3):
+             if base + j < LED_COUNT:
+                 pixels[base + j] = rgb
+-        pixels.show()
++        _leds_dirty = True
+ 
+     if HAS_TFT and idx < len(button_labels):
+         # Label text + colors follow the shared #143/#157 rules in
+@@ -1545,7 +1762,7 @@
                  # only the incoming state CC repaints. Without this the foot and the
                  # host fight — momentary would darken the LED on every release even
                  # while the host reports the state still on.
@@ -126,3 +434,83 @@
                  if mode == "momentary":
                      val = cc_on if pressed else cc_off
                      if not host_led:
+@@ -1741,8 +1958,8 @@
+ 
+ 
+ def handle_encoder():
+-    """Handle rotary encoder."""
+-    global encoder_last_pos
++    """Handle rotary encoder (MIDI CC, or local brightness when mode=brightness)."""
++    global encoder_last_pos, _bright_val, _bright_dirty, _bright_save_t
+ 
+     if not ENC_ENABLED:
+         return
+@@ -1751,6 +1968,14 @@
+     if pos != encoder_last_pos:
+         delta = pos - encoder_last_pos
+         encoder_last_pos = pos
++
++        if ENC_MODE == "brightness":
++            _bright_val = max(0, min(127, _bright_val + delta * BRIGHT_STEP))
++            _apply_brightness(_bright_val)
++            _bright_dirty = True                 # persisted by the main loop, throttled
++            _bright_save_t = time.monotonic()
++            update_status("BRT %d%%" % round(_bright_val * 100 / 127))
++            return
+ 
+         # Value/slot rules live in core/encoder.py (unit-tested); turn() returns
+         # the CC to send (or None in stepped mode when the slot is unchanged).
+@@ -1894,11 +2119,34 @@
+     _ram_low = gc.mem_free()
+     print("free after boot:", _ram_low, "bytes")
+ 
++# Resync ping (SEL, etc.): when the Captain's USB (re)connects to a host, Loopy
++# re-sends feedback for the feedback-driven switches; this nudges the non-feedback
++# ones (SEL) to resync too. CC119 ch16, a few times over the first seconds after
++# the connect (non-blocking; the SEL retrigger it fires is idempotent). Fires on
++# USB connect INCLUDING boot-with-USB, but NOT on a battery boot (a wireless boot
++# reconnects nothing, so there's no feedback resync to match). The Mate emits the
++# same CC119 ch16 on its own boot (see mate/code.py), so one Loopy mapping covers
++# both devices.
++import supervisor
++RESYNC_CC = 119
++_resync_at_ns = (800_000_000, 1_800_000_000, 2_800_000_000, 3_800_000_000)
++_usb_was = False
++_resync_i = len(_resync_at_ns)   # "done" at battery boot; set to 0 on a USB connect
++_resync_t0 = 0
++
+ # =============================================================================
+ # Main Loop
+ # =============================================================================
+ 
+ while True:
++    _uc = supervisor.runtime.usb_connected
++    if _uc and not _usb_was:
++        _usb_was = True; _resync_i = 0; _resync_t0 = time.monotonic_ns()
++    elif not _uc and _usb_was:
++        _usb_was = False
++    if _resync_i < len(_resync_at_ns) and (time.monotonic_ns() - _resync_t0) >= _resync_at_ns[_resync_i]:
++        midi_send(ControlChange(RESYNC_CC, 127), channel=15)   # CC119, ch16
++        _resync_i += 1
+     handle_midi()
+     handle_switches()
+     flush_cc_step_updates()
+@@ -1907,6 +2155,18 @@
+         handle_encoder()
+     if HAS_EXPRESSION:
+         handle_expression()
++    update_battery_display()
++    if _leds_dirty:
++        # One strip write per pass for every LED change this pass (see _leds_dirty).
++        pixels.show()
++        _leds_dirty = False
++    if _bright_dirty and (time.monotonic() - _bright_save_t) > 1.5:
++        # Persist brightness once the knob settles (not per detent) to spare flash.
++        try:
++            microcontroller.nvm[BRIGHT_NVM_BYTE] = _bright_val
++        except Exception:
++            pass
++        _bright_dirty = False
+     if DEV_MODE:
+         # Throttled reclaimable-RAM sample. gc.collect() first so the reading
+         # reflects true free heap (not transient uncollected garbage); only
